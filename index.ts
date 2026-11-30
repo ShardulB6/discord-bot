@@ -1,4 +1,5 @@
 import { getCurrentFreeGames } from "./getCurrentFreeGames"
+import { loadPostedGames, savePostedGames } from "./postedGames"
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -7,6 +8,8 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 // Discord allows at most 10 embeds per message.
 const MAX_EMBEDS_PER_MESSAGE = 10;
+
+const CHECK_INTERVAL_MS = Number(process.env.CHECK_INTERVAL_HOURS ?? 1) * 60 * 60 * 1000;
 
 function storeUrl(game: any) {
   const slug = game.catalogNs?.mappings?.[0]?.pageSlug
@@ -34,8 +37,12 @@ function buildEmbed(game: any) {
   return embed;
 }
 
-async function run() {
-  console.log(`Logged in as ${client.user?.tag}!`);
+let checking = false;
+
+// Posts every currently free game that hasn't been announced yet.
+async function checkForFreeGames() {
+  if (checking) return;
+  checking = true;
   try {
     const channel = await client.channels.fetch(process.env.CHANNEL_ID!);
     if (!channel?.isSendable()) {
@@ -43,23 +50,39 @@ async function run() {
       return;
     }
 
-    console.log(`Fetching Free games ${Date.now()}`)
+    console.log(`Fetching Free games ${new Date().toISOString()}`)
     const freeGames = await getCurrentFreeGames();
-    if (freeGames.length === 0) {
+
+    // Keep only giveaways that are still running, so the record doesn't grow forever.
+    const previouslyPosted = loadPostedGames();
+    const posted = new Set(freeGames.map(g => g.promotionKey).filter(key => previouslyPosted.has(key)));
+    const newGames = freeGames.filter(g => !posted.has(g.promotionKey));
+    savePostedGames(posted);
+
+    if (newGames.length === 0) {
       console.log("No new free Games")
       return;
     }
 
-    const embeds = freeGames.map(buildEmbed);
-    for (let i = 0; i < embeds.length; i += MAX_EMBEDS_PER_MESSAGE) {
-      await channel.send({ embeds: embeds.slice(i, i + MAX_EMBEDS_PER_MESSAGE) });
+    for (let i = 0; i < newGames.length; i += MAX_EMBEDS_PER_MESSAGE) {
+      const batch = newGames.slice(i, i + MAX_EMBEDS_PER_MESSAGE);
+      await channel.send({ embeds: batch.map(g => buildEmbed(g.game)) });
+      batch.forEach(g => posted.add(g.promotionKey));
+      savePostedGames(posted);
     }
+    console.log(`Posted ${newGames.length} new free game(s)`);
   } catch (err) {
     console.error('Failed to post free games:', err);
+  } finally {
+    checking = false;
   }
 }
 
 client.on(Events.Error, console.error);
-client.once(Events.ClientReady, run);
+client.once(Events.ClientReady, () => {
+  console.log(`Logged in as ${client.user?.tag}!`);
+  checkForFreeGames();
+  setInterval(checkForFreeGames, CHECK_INTERVAL_MS);
+});
 
 client.login(process.env.TOKEN);
