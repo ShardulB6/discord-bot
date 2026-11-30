@@ -2,7 +2,9 @@
   "name": "epic-games-bot",
   "version": "0.0.1",
   "main": "index.js",
-  "scripts": {},
+  "scripts": {
+    "start": "ts-node index.ts"
+  },
   "author": "ShardulB6",
   "license": "MIT",
   "bugs": {

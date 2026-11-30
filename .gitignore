@@ -102,3 +102,7 @@ dist
 
 # TernJS port file
 .tern-port
+
+# Record of free games the bot has already announced
+posted-games.json
+posted-games.json.tmp
