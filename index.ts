@@ -1,9 +1,9 @@
-import { FreeGame, getCurrentFreeGames } from "./getCurrentFreeGames"
+import { FreeGame, getCurrentFreeGames, Store } from "./getCurrentFreeGames"
 import { loadPostedGames, pruneEndedGiveaways, savePostedGames } from "./postedGames"
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { Client, EmbedBuilder, Events, GatewayIntentBits } from 'discord.js';
+import { Client, ColorResolvable, EmbedBuilder, Events, GatewayIntentBits } from 'discord.js';
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 // Discord limits: 10 embeds and 6000 embed characters per message, 256 per title/author, 4096 per description.
@@ -12,6 +12,13 @@ const MAX_EMBED_CHARS_PER_MESSAGE = 6000;
 const MAX_TITLE_LENGTH = 256;
 // Well under Discord's 4096 so a full batch of embeds fits the per-message limit.
 const MAX_DESCRIPTION_LENGTH = 500;
+
+// Ended giveaways are forgotten this long after they end, so one a store still lists for a moment
+// (or that ends during a check) isn't posted again.
+const ENDED_GIVEAWAY_GRACE_MS = 24 * 60 * 60 * 1000;
+
+// Used when a store doesn't say when a giveaway ends. Refreshed every check while the game is still free.
+const FALLBACK_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_CHECK_INTERVAL_HOURS = 1;
 // setInterval treats anything above 2^31-1 ms (~24.8 days) as 1 ms.
@@ -32,33 +39,38 @@ function truncate(text: string, max: number) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function storeUrl(game: any) {
-  const slug = game.catalogNs?.mappings?.[0]?.pageSlug
-            ?? game.offerMappings?.[0]?.pageSlug
-            ?? game.productSlug
-            ?? game.urlSlug;
-  return `https://www.epicgames.com/store/en-US/p/${slug}`;
-}
+const STORE_COLORS: Record<Store, ColorResolvable> = {
+  'Epic Games Store': '#0099ff',
+  'Steam': '#66c0f4',
+  'GOG': '#86328a',
+};
 
-function buildEmbed(game: any) {
-  const url = storeUrl(game);
-  const thumbnail = game.keyImages?.find(image => image.type === 'Thumbnail')?.url
-                 ?? game.keyImages?.[0]?.url;
-
-  const title = truncate(`${game.title ?? 'Free game'}`, MAX_TITLE_LENGTH);
+function buildEmbed(game: FreeGame) {
   const embed = new EmbedBuilder()
-    .setColor('#0099ff')
-    .setTitle(title)
-    .setURL(url)
-    .setAuthor({ name: title, iconURL: thumbnail, url })
+    .setColor(STORE_COLORS[game.store])
+    .setTitle(truncate(game.title, MAX_TITLE_LENGTH))
+    .setURL(game.url)
+    .setAuthor({ name: `Free on ${game.store}`, url: game.url })
     .setTimestamp();
-  if (game.description) {
-    embed.setDescription(truncate(`${game.description}`, MAX_DESCRIPTION_LENGTH));
+  const endTime = game.endDate ? Date.parse(game.endDate) : NaN;
+  const lines = [
+    // Discord shows this timestamp in each reader's own time zone.
+    ...(isNaN(endTime) ? [] : [`Free to keep until <t:${Math.floor(endTime / 1000)}:f>`]),
+    ...(game.description ? [game.description] : []),
+  ];
+  if (lines.length > 0) {
+    embed.setDescription(truncate(lines.join('\n\n'), MAX_DESCRIPTION_LENGTH));
   }
-  if (thumbnail) {
-    embed.setThumbnail(thumbnail).setImage(thumbnail);
+  if (game.imageUrl) {
+    embed.setThumbnail(game.imageUrl).setImage(game.imageUrl);
   }
   return embed;
+}
+
+// How long to remember an announced giveaway: until it ends, or a while if the store doesn't say.
+function recordUntil(game: FreeGame, now: number) {
+  const endTime = game.endDate ? Date.parse(game.endDate) : NaN;
+  return isNaN(endTime) ? new Date(now + FALLBACK_RECORD_MS).toISOString() : game.endDate!;
 }
 
 function embedLength(embed: EmbedBuilder) {
@@ -101,8 +113,21 @@ async function checkForFreeGames() {
     console.log(`Fetching Free games ${new Date().toISOString()}`)
     const freeGames = await getCurrentFreeGames();
 
-    const posted = pruneEndedGiveaways(loadPostedGames());
-    const newGames = freeGames.filter(g => !(g.promotionKey in posted));
+    const now = Date.now();
+    const posted = pruneEndedGiveaways(loadPostedGames(), now - ENDED_GIVEAWAY_GRACE_MS);
+    const newGames: FreeGame[] = [];
+    const seen: Record<string, boolean> = {};
+    for (const game of freeGames) {
+      if (seen[game.promotionKey]) continue; // listed twice by the store
+      seen[game.promotionKey] = true;
+      if (!(game.promotionKey in posted)) {
+        newGames.push(game);
+        continue;
+      }
+      // Still free: keep remembering it until the giveaway ends, which may now be later than recorded.
+      const until = recordUntil(game, now);
+      if (!(Date.parse(posted[game.promotionKey]) >= Date.parse(until))) posted[game.promotionKey] = until;
+    }
     savePostedGames(posted);
 
     if (newGames.length === 0) {
@@ -114,11 +139,11 @@ async function checkForFreeGames() {
     const toPost: { game: FreeGame, embed: EmbedBuilder }[] = [];
     for (const game of newGames) {
       try {
-        toPost.push({ game, embed: buildEmbed(game.game) });
+        toPost.push({ game, embed: buildEmbed(game) });
       } catch (err) {
         // The same data would fail again next check, so record it as handled.
-        console.error(`Skipping "${game.game?.title}", could not build its embed:`, err);
-        posted[game.promotionKey] = game.endDate;
+        console.error(`Skipping "${game.title}" from ${game.store}, could not build its embed:`, err);
+        posted[game.promotionKey] = recordUntil(game, now);
         savePostedGames(posted);
       }
     }
@@ -129,10 +154,10 @@ async function checkForFreeGames() {
         await channel.send({ embeds: message.map(m => m.embed) });
       } catch (err) {
         // Not recorded, so these games are retried on the next check.
-        console.error(`Failed to post ${message.map(m => `"${m.game.game.title}"`).join(', ')}:`, err);
+        console.error(`Failed to post ${message.map(m => `"${m.game.title}"`).join(', ')}:`, err);
         continue;
       }
-      message.forEach(m => { posted[m.game.promotionKey] = m.game.endDate; });
+      message.forEach(m => { posted[m.game.promotionKey] = recordUntil(m.game, now); });
       savePostedGames(posted);
       postedCount += message.length;
     }
