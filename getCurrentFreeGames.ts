@@ -1,32 +1,21 @@
-// https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions
-import axios from 'axios';
+import { getEpicFreeGames } from './stores/epic';
+import { getGogFreeGames } from './stores/gog';
+import { getSteamFreeGames } from './stores/steam';
+import { FreeGame, Store } from './stores/types';
 
-const REQUEST_TIMEOUT_MS = 30 * 1000;
-// Used when Epic doesn't say when a giveaway ends, so its record entry still expires eventually.
-const FALLBACK_GIVEAWAY_LENGTH_MS = 30 * 24 * 60 * 60 * 1000;
+export type { FreeGame, Store } from './stores/types';
 
-export interface FreeGame {
-    // Identifies one giveaway: the same game made free again later gets a new key.
-    promotionKey: string;
-    // When the giveaway ends (ISO date).
-    endDate: string;
-    game: any;
-}
+const STORES: { store: Store, fetch: () => Promise<FreeGame[]> }[] = [
+    { store: 'Epic Games Store', fetch: getEpicFreeGames },
+    { store: 'Steam', fetch: getSteamFreeGames },
+    { store: 'GOG', fetch: getGogFreeGames },
+];
 
+// Free games from every store. A store that can't be reached is skipped so the others still get posted.
 export const getCurrentFreeGames = async (): Promise<FreeGame[]> => {
-    const res = await axios.get('https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions', { timeout: REQUEST_TIMEOUT_MS });
-    const games: any[] = res.data.data.Catalog.searchStore.elements;
-    const now = Date.now();
-    const freeGames: FreeGame[] = [];
-    for (const game of games) {
-        if (!(game.price.totalPrice.discountPrice === 0 && game.price.totalPrice.originalPrice > 0)) continue;
-        const offer = game.promotions?.promotionalOffers?.[0]?.promotionalOffers
-            ?.find(offer => offer.discountSetting?.discountPercentage === 0);
-        if (!offer?.startDate) continue;
-        const endTime = Date.parse(offer.endDate);
-        if (endTime <= now) continue; // stale data for a giveaway that has already ended
-        const endDate = isNaN(endTime) ? new Date(now + FALLBACK_GIVEAWAY_LENGTH_MS).toISOString() : offer.endDate;
-        freeGames.push({ promotionKey: `${game.id}:${offer.startDate}`, endDate, game });
-    }
-    return freeGames;
+    const results = await Promise.all(STORES.map(({ store, fetch }) => fetch().catch(err => {
+        console.error(`Failed to fetch free games from ${store}:`, err);
+        return [] as FreeGame[];
+    })));
+    return ([] as FreeGame[]).concat(...results);
 }
