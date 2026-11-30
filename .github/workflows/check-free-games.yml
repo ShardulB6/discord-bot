@@ -1,0 +1,55 @@
+# Checks for free games every hour and posts new ones to Discord.
+# Needs the repository secrets TOKEN (the bot token) and CHANNEL_ID (the channel to post in).
+# The record of games already posted is kept in data/posted-games.json and committed back after each run.
+name: Check for free games
+
+on:
+  schedule:
+    # Hourly, off the top of the hour, when GitHub delays scheduled runs the most.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Never run two checks at once, or both could post the same game.
+concurrency:
+  group: check-free-games
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Post new free games
+        run: npm start
+        env:
+          TOKEN: ${{ secrets.TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          RUN_ONCE: 'true'
+          POSTED_GAMES_FILE: ${{ github.workspace }}/data/posted-games.json
+
+      # Runs even if posting partly failed, so games that did get posted aren't posted again.
+      - name: Save the record of posted games
+        if: success() || failure()
+        run: |
+          git add data/posted-games.json 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update record of posted free games'
+          for attempt in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 5
+          done
+          exit 1

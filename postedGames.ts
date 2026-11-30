@@ -19,6 +19,7 @@ export function loadPostedGames(): PostedGames {
 }
 
 export function savePostedGames(posted: PostedGames) {
+  fs.mkdirSync(path.dirname(POSTED_GAMES_FILE), { recursive: true });
   const tmp = `${POSTED_GAMES_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(posted, null, 2));
   fs.renameSync(tmp, POSTED_GAMES_FILE);

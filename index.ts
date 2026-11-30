@@ -13,12 +13,14 @@ const MAX_TITLE_LENGTH = 256;
 // Well under Discord's 4096 so a full batch of embeds fits the per-message limit.
 const MAX_DESCRIPTION_LENGTH = 500;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 // Ended giveaways are forgotten this long after they end, so one a store still lists for a moment
 // (or that ends during a check) isn't posted again.
-const ENDED_GIVEAWAY_GRACE_MS = 24 * 60 * 60 * 1000;
+const ENDED_GIVEAWAY_GRACE_MS = DAY_MS;
 
 // Used when a store doesn't say when a giveaway ends. Refreshed every check while the game is still free.
-const FALLBACK_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
+const FALLBACK_RECORD_MS = 30 * DAY_MS;
 
 const DEFAULT_CHECK_INTERVAL_HOURS = 1;
 // setInterval treats anything above 2^31-1 ms (~24.8 days) as 1 ms.
@@ -68,9 +70,11 @@ function buildEmbed(game: FreeGame) {
 }
 
 // How long to remember an announced giveaway: until it ends, or a while if the store doesn't say.
+// The fallback is rounded up to a whole day so refreshing it changes the saved record at most once a day.
 function recordUntil(game: FreeGame, now: number) {
   const endTime = game.endDate ? Date.parse(game.endDate) : NaN;
-  return isNaN(endTime) ? new Date(now + FALLBACK_RECORD_MS).toISOString() : game.endDate!;
+  if (!isNaN(endTime)) return game.endDate!;
+  return new Date(Math.ceil((now + FALLBACK_RECORD_MS) / DAY_MS) * DAY_MS).toISOString();
 }
 
 function embedLength(embed: EmbedBuilder) {
@@ -100,21 +104,23 @@ function toMessages<T extends { embed: EmbedBuilder }>(items: T[]): T[][] {
 let checking = false;
 
 // Posts every currently free game that hasn't been announced yet.
-async function checkForFreeGames() {
-  if (checking) return;
+// Returns false if posting failed, so a one-off run can report it. A store that can't be reached doesn't count.
+async function checkForFreeGames(): Promise<boolean> {
+  if (checking) return true;
   checking = true;
   try {
     const channel = await client.channels.fetch(process.env.CHANNEL_ID!);
     if (!channel?.isSendable()) {
       console.error(`Channel ${process.env.CHANNEL_ID} not found or not sendable`);
-      return;
+      return false;
     }
 
     console.log(`Fetching Free games ${new Date().toISOString()}`)
     const freeGames = await getCurrentFreeGames();
 
     const now = Date.now();
-    const posted = pruneEndedGiveaways(loadPostedGames(), now - ENDED_GIVEAWAY_GRACE_MS);
+    const loaded = loadPostedGames();
+    const posted = pruneEndedGiveaways(loaded, now - ENDED_GIVEAWAY_GRACE_MS);
     const newGames: FreeGame[] = [];
     const seen: Record<string, boolean> = {};
     for (const game of freeGames) {
@@ -128,11 +134,12 @@ async function checkForFreeGames() {
       const until = recordUntil(game, now);
       if (!(Date.parse(posted[game.promotionKey]) >= Date.parse(until))) posted[game.promotionKey] = until;
     }
-    savePostedGames(posted);
+    // Only write when something changed, so a hosted copy doesn't commit an unchanged record every run.
+    if (JSON.stringify(posted) !== JSON.stringify(loaded)) savePostedGames(posted);
 
     if (newGames.length === 0) {
       console.log("No new free Games")
-      return;
+      return true;
     }
 
     // Build each embed separately so one game with bad data can't block the others.
@@ -162,18 +169,31 @@ async function checkForFreeGames() {
       postedCount += message.length;
     }
     console.log(`Posted ${postedCount} of ${newGames.length} new free game(s)`);
+    return postedCount === toPost.length;
   } catch (err) {
     console.error('Failed to post free games:', err);
+    return false;
   } finally {
     checking = false;
   }
 }
 
+// RUN_ONCE=true checks once and exits (for scheduled hosting such as GitHub Actions) instead of staying online.
+const runOnce = /^(true|1|yes)$/i.test(process.env.RUN_ONCE?.trim() ?? '');
+
 client.on(Events.Error, console.error);
-client.once(Events.ClientReady, () => {
+client.once(Events.ClientReady, async () => {
   console.log(`Logged in as ${client.user?.tag}!`);
+  if (runOnce) {
+    const ok = await checkForFreeGames();
+    await client.destroy();
+    process.exit(ok ? 0 : 1);
+  }
   checkForFreeGames();
   setInterval(checkForFreeGames, checkIntervalMs());
 });
 
-client.login(process.env.TOKEN);
+client.login(process.env.TOKEN).catch(err => {
+  console.error('Failed to log in to Discord:', err);
+  process.exit(1);
+});
