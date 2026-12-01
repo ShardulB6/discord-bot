@@ -3,8 +3,30 @@ import { loadPostedGames, pruneEndedGiveaways, savePostedGames } from "./postedG
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { Client, ColorResolvable, EmbedBuilder, Events, GatewayIntentBits } from 'discord.js';
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+import { ColorResolvable, EmbedBuilder, WebhookClient } from 'discord.js';
+
+// Posts go to a channel webhook (channel settings → Integrations → Webhooks), so there's no bot to log in.
+function createWebhook() {
+  const url = process.env.DISCORD_WEBHOOK_URL?.trim();
+  if (!url) {
+    console.error('DISCORD_WEBHOOK_URL is not set');
+    process.exit(1);
+  }
+  try {
+    return new WebhookClient({ url });
+  } catch {
+    // The URL itself isn't logged: anyone who has it can post to the channel.
+    console.error('DISCORD_WEBHOOK_URL is not a valid Discord webhook URL');
+    process.exit(1);
+  }
+}
+const webhook = createWebhook();
+
+// An error's details without any webhook token in them: the token lets anyone post, and hosted logs can be public.
+function describeError(err: any) {
+  const text = err?.status ? `${err.message} (HTTP ${err.status})` : `${err?.stack ?? err}`;
+  return text.replace(/webhooks\/(\d+)\/[\w-]+/g, 'webhooks/$1/[hidden]');
+}
 
 // Discord limits: 10 embeds and 6000 embed characters per message, 256 per title/author, 4096 per description.
 const MAX_EMBEDS_PER_MESSAGE = 10;
@@ -109,12 +131,6 @@ async function checkForFreeGames(): Promise<boolean> {
   if (checking) return true;
   checking = true;
   try {
-    const channel = await client.channels.fetch(process.env.CHANNEL_ID!);
-    if (!channel?.isSendable()) {
-      console.error(`Channel ${process.env.CHANNEL_ID} not found or not sendable`);
-      return false;
-    }
-
     console.log(`Fetching Free games ${new Date().toISOString()}`)
     const freeGames = await getCurrentFreeGames();
 
@@ -158,10 +174,10 @@ async function checkForFreeGames(): Promise<boolean> {
     let postedCount = 0;
     for (const message of toMessages(toPost)) {
       try {
-        await channel.send({ embeds: message.map(m => m.embed) });
+        await webhook.send({ embeds: message.map(m => m.embed) });
       } catch (err) {
         // Not recorded, so these games are retried on the next check.
-        console.error(`Failed to post ${message.map(m => `"${m.game.title}"`).join(', ')}:`, err);
+        console.error(`Failed to post ${message.map(m => `"${m.game.title}"`).join(', ')}:`, describeError(err));
         continue;
       }
       message.forEach(m => { posted[m.game.promotionKey] = recordUntil(m.game, now); });
@@ -171,7 +187,7 @@ async function checkForFreeGames(): Promise<boolean> {
     console.log(`Posted ${postedCount} of ${newGames.length} new free game(s)`);
     return postedCount === toPost.length;
   } catch (err) {
-    console.error('Failed to post free games:', err);
+    console.error('Failed to post free games:', describeError(err));
     return false;
   } finally {
     checking = false;
@@ -181,19 +197,12 @@ async function checkForFreeGames(): Promise<boolean> {
 // RUN_ONCE=true checks once and exits (for scheduled hosting such as GitHub Actions) instead of staying online.
 const runOnce = /^(true|1|yes)$/i.test(process.env.RUN_ONCE?.trim() ?? '');
 
-client.on(Events.Error, console.error);
-client.once(Events.ClientReady, async () => {
-  console.log(`Logged in as ${client.user?.tag}!`);
-  if (runOnce) {
-    const ok = await checkForFreeGames();
-    await client.destroy();
+if (runOnce) {
+  checkForFreeGames().then(ok => {
+    webhook.destroy();
     process.exit(ok ? 0 : 1);
-  }
+  });
+} else {
   checkForFreeGames();
   setInterval(checkForFreeGames, checkIntervalMs());
-});
-
-client.login(process.env.TOKEN).catch(err => {
-  console.error('Failed to log in to Discord:', err);
-  process.exit(1);
-});
+}

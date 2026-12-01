@@ -1,12 +1,12 @@
-# Checks for free games every hour and posts new ones to Discord.
-# Needs the repository secrets TOKEN (the bot token) and CHANNEL_ID (the channel to post in).
+# Checks for free games every 3 hours and posts new ones to Discord.
+# Needs the repository secret DISCORD_WEBHOOK_URL (a webhook for the channel to post in).
 # The record of games already posted is kept in data/posted-games.json and committed back after each run.
 name: Check for free games
 
 on:
   schedule:
-    # Hourly, off the top of the hour, when GitHub delays scheduled runs the most.
-    - cron: '17 * * * *'
+    # Every 3 hours (giveaways last days), off the top of the hour, when GitHub delays scheduled runs the most.
+    - cron: '17 */3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -31,11 +31,19 @@ jobs:
 
       - run: npm ci
 
+      # GitHub hides the secret's exact text in logs, but Discord errors show the webhook address in another form.
+      # Hiding the token itself keeps it out of this public log whatever form it appears in.
+      - name: Hide the webhook token in logs
+        run: |
+          token="${DISCORD_WEBHOOK_URL##*/}"
+          if [ -n "$token" ]; then echo "::add-mask::$token"; fi
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+
       - name: Post new free games
         run: npm start
         env:
-          TOKEN: ${{ secrets.TOKEN }}
-          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           RUN_ONCE: 'true'
           POSTED_GAMES_FILE: ${{ github.workspace }}/data/posted-games.json
 

@@ -6,17 +6,16 @@ A Discord bot that posts paid games being given away free to keep on the Epic Ga
 
 | Variable | Required | What it does |
 | --- | --- | --- |
-| `TOKEN` | yes | The bot's token (Discord Developer Portal → your application → Bot). |
-| `CHANNEL_ID` | yes | The channel to post in. The bot needs to view it, send messages and embed links. |
+| `DISCORD_WEBHOOK_URL` | yes | A webhook for the channel to post in: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Keep it secret: anyone with it can post there. |
 | `CHECK_INTERVAL_HOURS` | no | How often to check when running continuously. Default 1. |
 | `POSTED_GAMES_FILE` | no | Where to keep the record of games already posted. Default `posted-games.json` next to the code. |
 | `RUN_ONCE` | no | `true` to check once and exit instead of staying online. |
 
 ## Hosting with GitHub Actions
 
-`.github/workflows/check-free-games.yml` runs the bot once an hour and commits its record of posted games to `data/posted-games.json`.
+`.github/workflows/check-free-games.yml` runs the bot every 3 hours and commits its record of posted games to `data/posted-games.json`.
 
-1. Add the repository secrets `TOKEN` and `CHANNEL_ID` (Settings → Secrets and variables → Actions).
+1. Add the repository secret `DISCORD_WEBHOOK_URL` (Settings → Secrets and variables → Actions).
 2. Merge to the default branch. Scheduled workflows only run from there.
 3. Optionally, start a check right away from the Actions tab → Check for free games → Run workflow.
 
