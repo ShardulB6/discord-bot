@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "free-games-bot",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-27",
+  "triggers": {
+    // Every 3 hours (giveaways last days), off the top of the hour.
+    "crons": ["17 */3 * * *"]
+  },
+  "kv_namespaces": [
+    // The record of games already posted. With no "id", the first `wrangler deploy` creates the namespace.
+    { "binding": "POSTED_GAMES" }
+  ],
+  // Keeps each run's logs, viewable in the Cloudflare dashboard.
+  "observability": { "enabled": true }
+}

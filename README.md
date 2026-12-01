@@ -1,67 +1,86 @@
 # discord-robot
 
-A Discord bot that announces free games in a channel. It checks the **Epic Games Store**, **Steam** and **GOG** for paid games that are currently free to keep, and posts each new giveaway once as an embed with the game's title, store link, image, description and (when the store says) the time the giveaway ends.
+Announces free games in a Discord channel. It checks the **Epic Games Store**, **Steam** and **GOG** for paid games that are currently free to keep. Each new giveaway is posted once, as an embed with the game's title, store link, image and description, plus the time the giveaway ends when the store says.
+
+It runs as a [Cloudflare Worker](https://developers.cloudflare.com/workers/) on a schedule, every 3 hours, and fits in Cloudflare's free plan. Posts go to a channel webhook, so there's no bot account to manage.
 
 ## How it works
 
-- On startup, and then every hour by default, the bot fetches the current free games from each store:
-  - **Epic Games Store**: the store's free games promotions feed.
+- Every 3 hours (17 minutes past the hour, UTC), the Worker fetches the current free games from each store:
+  - **Epic Games Store**: the store's free games promotions feed. Add-ons and DLC are not included.
   - **Steam**: games the store search lists as discounted to free, with each price confirmed through Steam's store API. DLC and always-free games are not included.
-  - **GOG**: games in GOG's catalog discounted to $0. GOG doesn't say when these end, and giveaways claimed from the banner on GOG's homepage aren't in the catalog, so they aren't announced.
+  - **GOG**: games in GOG's catalog discounted to $0. GOG doesn't say when these end. Giveaways claimed from the banner on GOG's homepage aren't in the catalog, so they aren't announced.
 - Prices are checked in the US store.
-- Games it has already announced are recorded in `posted-games.json`, so restarts and repeated checks don't post them again. Each record is dropped about a day after its giveaway ends (or 30 days after the last check that saw it, when the store gives no end date).
-- If one store can't be reached, the others are still posted. If sending a message fails, those games are retried on the next check.
+- Each new game is posted as its own message, at most 10 per run; any more go out on the next run.
+- Games already announced are recorded in Workers KV, so later runs don't post them again. A record is dropped about a day after its giveaway ends, or 30 days after the last run that saw it if the store gives no end date.
+- If one store can't be reached, the others are still posted. If a post fails, that game is tried again on the next run, and the run shows as failed in Cloudflare.
 
 ## Setup
 
-Requires Node.js 18.17 or newer.
+You need a free Cloudflare account and Node.js 22.18 or newer.
 
-1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications), copy its token, and invite it to your server. No privileged intents are needed.
-2. Make sure the bot can **View Channel**, **Send Messages** and **Embed Links** in the channel it should post in.
-3. Copy the channel's ID (enable Developer Mode in Discord, then right-click the channel → **Copy Channel ID**).
-4. Install dependencies:
-
-   ```sh
+1. **Create the webhook.** In Discord, open the channel's settings → Integrations → Webhooks → New Webhook. Set the name and avatar the posts should appear under, then copy its URL. Keep the URL private: anyone who has it can post to the channel.
+2. **Install and sign in:**
+   ```bash
    npm install
+   npx wrangler login
    ```
-
-5. Create a `.env` file in the project root:
-
-   ```sh
-   TOKEN=your-bot-token
-   CHANNEL_ID=123456789012345678
+3. **Deploy:**
+   ```bash
+   npm run deploy
    ```
-
-6. Start the bot:
-
-   ```sh
-   npm start
+   The first deploy also creates the KV namespace for the record.
+4. **Optional: carry over the record from an older copy of the bot,** so games it already posted aren't posted again. Copy its `posted-games.json` into this folder, then run:
+   ```bash
+   npx wrangler kv key put posted-games --path ./posted-games.json --binding POSTED_GAMES --remote
    ```
+5. **Add the webhook URL as a secret.** Paste it when asked:
+   ```bash
+   npx wrangler secret put DISCORD_WEBHOOK_URL
+   ```
+   Do this step last. Until the secret exists, runs fail without posting anything.
 
-   The bot runs until stopped. Keep it running with a process manager such as pm2 or systemd to get announcements continuously.
+The next run posts whatever is currently free. If you were running the older, always-on version of the bot, stop it, or both will post every game.
+
+## Checking on it
+
+- `npx wrangler tail` streams logs from runs as they happen.
+- In the Cloudflare dashboard, the Worker's **Logs** tab keeps past runs, and **Settings → Triggers** shows past cron events.
+- To announce everything currently free again, delete the record with `npx wrangler kv key delete posted-games --binding POSTED_GAMES --remote`.
 
 ## Configuration
 
-| Variable               | Required | Default                              | Description                                                                 |
-| ---------------------- | -------- | ------------------------------------ | --------------------------------------------------------------------------- |
-| `TOKEN`                | Yes      |                                      | The Discord bot token.                                                      |
-| `CHANNEL_ID`           | Yes      |                                      | ID of the channel to post free games in.                                    |
-| `CHECK_INTERVAL_HOURS` | No       | `1`                                  | How often to check for new free games. Decimals are allowed; minimum 1 minute, maximum about 24 days. |
-| `POSTED_GAMES_FILE`    | No       | `posted-games.json` in the project root | Where to store the record of announced games.                            |
+| Setting | Where | Description |
+| --- | --- | --- |
+| `DISCORD_WEBHOOK_URL` | Secret, set with `wrangler secret put` | Webhook for the channel to post in. |
+| Schedule | `triggers.crons` in `wrangler.jsonc` | When runs happen, as a cron expression in UTC. Default `17 */3 * * *`. |
+| `POSTED_GAMES` | `kv_namespaces` in `wrangler.jsonc` | The KV namespace holding the record of announced games. |
 
-Deleting `posted-games.json` makes the bot announce every currently free game again on its next check.
+## Development
+
+```bash
+npm test           # runs the checks against fake stores, a fake webhook and fake KV
+npm run typecheck
+npm run dev        # runs the Worker locally
+```
+
+To run a check locally against the real stores, put `DISCORD_WEBHOOK_URL=...` in a `.dev.vars` file (git ignores it), then run `npm run dev`. With that running, open `http://localhost:8787/cdn-cgi/handler/scheduled`. Local runs use their own empty KV record, so they post everything that's currently free. Point `.dev.vars` at a webhook for a test channel, not the real one.
 
 ## Project layout
 
-| File                     | Purpose                                                                |
-| ------------------------ | ---------------------------------------------------------------------- |
-| `index.ts`               | Discord client, check schedule, building and sending the embeds.       |
-| `getCurrentFreeGames.ts` | Combines the free games from every store.                              |
-| `stores/epic.ts`         | Epic Games Store free games.                                           |
-| `stores/steam.ts`        | Steam free games.                                                      |
-| `stores/gog.ts`          | GOG free games.                                                        |
-| `stores/types.ts`        | The shared `FreeGame` type and helpers.                                |
-| `postedGames.ts`         | Reading, saving and pruning the record of announced games.             |
+| File | Purpose |
+| --- | --- |
+| `src/worker.ts` | The Worker's entry point: runs a check on each scheduled event. |
+| `src/check.ts` | One run: finds new giveaways, posts them, and updates the record. |
+| `src/discord.ts` | Building embeds and posting them to the webhook. |
+| `src/freeGames.ts` | Combines the free games from every store. |
+| `src/stores/epic.ts` | Epic Games Store free games. |
+| `src/stores/steam.ts` | Steam free games. |
+| `src/stores/gog.ts` | GOG free games. |
+| `src/stores/types.ts` | The shared `FreeGame` type and helpers. |
+| `src/postedGames.ts` | Reading, saving and pruning the record of announced games in KV. |
+| `test/check.test.mjs` | Tests for a run, with fake stores, Discord and KV. |
+| `wrangler.jsonc` | Worker configuration: schedule, KV binding, logs. |
 
 ## License
 
