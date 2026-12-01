@@ -1,9 +1,13 @@
 {
   "name": "epic-games-bot",
   "version": "0.0.1",
-  "main": "index.js",
+  "private": true,
+  "type": "module",
   "scripts": {
-    "start": "ts-node index.ts"
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
   },
   "author": "ShardulB6",
   "license": "MIT",
@@ -12,16 +16,8 @@
   },
   "homepage": "https://github.com/ShardulB6/discord-bot#readme",
   "devDependencies": {
-    "@types/node": "^16.7.5",
-    "typescript": "^5.9.3"
-  },
-  "dependencies": {
-    "@discordjs/rest": "0.1.0-canary.0",
-    "axios": "^0.21.3",
-    "discord-api-types": "^0.22.0",
-    "discord.js": "^14.28.1",
-    "dotenv": "^10.0.0",
-    "node": "^24.22.3",
-    "ts-node": "^10.2.1"
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "~5.9.3",
+    "wrangler": "^4.169.1"
   }
 }

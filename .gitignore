@@ -103,8 +103,10 @@ dist
 # TernJS port file
 .tern-port
 
-# Record of free games the bot has already announced
+# Record of posted games exported from an older copy of the bot, for loading into KV
 posted-games.json
 posted-games.json.tmp
-# ...except the copy the GitHub Actions workflow keeps in the repo
-!/data/posted-games.json
+
+# Wrangler's local state, and secrets for local runs
+.wrangler/
+.dev.vars*
