@@ -15,14 +15,20 @@ export interface FreeGame {
     endDate?: string;
 }
 
-// Parses a price from an API response. Missing or blank values are NaN rather than Number()'s 0, so they never look free.
+// Parses a price from an API response. Anything but a number or a numeric string is NaN, not Number()'s 0
+// (which it gives for null, '', ' ' and false), so a missing price never looks free.
 export function toPrice(value: unknown): number {
-    return value === null || value === undefined || value === '' ? NaN : Number(value);
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string' && value.trim() !== '') return Number(value);
+    return NaN;
 }
 
 // GETs a store's JSON, failing on an HTTP error or after a timeout.
 export async function fetchJson(url: URL | string): Promise<any> {
     const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`${new URL(url).hostname} responded with HTTP ${res.status}`);
+    if (!res.ok) {
+        await res.body?.cancel(); // an unread body holds one of the Worker's few connections open
+        throw new Error(`${new URL(url).hostname} responded with HTTP ${res.status}`);
+    }
     return res.json();
 }

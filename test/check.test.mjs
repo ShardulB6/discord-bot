@@ -69,7 +69,8 @@ function defaultStores() {
 
 let stores, discord, kv, fetchedUrls;
 
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const json = (body, status = 200, headers = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(input);
@@ -78,9 +79,11 @@ globalThis.fetch = async (input, init = {}) => {
     const body = JSON.parse(init.body);
     discord.requests.push({ url, body });
     const reply = discord.replies.shift();
-    if (reply) return json(reply.body ?? {}, reply.status);
+    if (reply?.throws) throw reply.throws;
+    if (reply?.raw !== undefined) return new Response(reply.raw, { status: reply.status, headers: reply.headers });
+    if (reply) return json(reply.body ?? {}, reply.status, reply.headers);
     discord.posted.push(body.embeds[0]);
-    return json({ id: String(discord.posted.length) });
+    return json({ id: String(discord.posted.length) }, 200, discord.okHeaders);
   }
   if (url.hostname.endsWith('epicgames.com')) {
     if (stores.epicFails) return json({}, 503);
@@ -211,7 +214,10 @@ test('waits and retries when Discord rate limits', async () => {
 });
 
 test('a missing or wrong webhook URL fails before contacting anything', async () => {
-  for (const value of [undefined, '', 'https://example.com/api/webhooks/1/abc', `http://discord.com/api/webhooks/1/${TOKEN}`]) {
+  for (const value of [
+    undefined, '', 'https://example.com/api/webhooks/1/abc', `http://discord.com/api/webhooks/1/${TOKEN}`,
+    `https://user:pass@discord.com/api/webhooks/1/${TOKEN}`, `https://discord.com:8443/api/webhooks/1/${TOKEN}`,
+  ]) {
     await assert.rejects(checkForFreeGames(env({ DISCORD_WEBHOOK_URL: value })), /DISCORD_WEBHOOK_URL/);
   }
   assert.deepEqual(fetchedUrls, []);
@@ -228,4 +234,79 @@ test('a corrupt record starts fresh', async () => {
   await kv.put('posted-games', 'not json');
   await checkForFreeGames(env());
   assert.deepEqual(postedTitles(), ['EpicFree', 'SteamFree', 'GogFree']);
+});
+
+test('saves the record once per run, however many games it posts', async () => {
+  // KV allows one write a second to a key, and a run posts several games faster than that.
+  kv = fakeKv({ 'old:giveaway': new Date(Date.now() - 2 * DAY).toISOString() });
+  const writesBefore = kv.writes;
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.length, 3);
+  assert.equal(kv.writes - writesBefore, 1);
+});
+
+test('games Discord accepted are recorded even when a later post fails', async () => {
+  discord.replies = [undefined, { status: 503, body: { message: 'Service Unavailable' } }];
+  await assert.rejects(checkForFreeGames(env()), /HTTP 503/);
+  assert.deepEqual(postedTitles(), ['EpicFree']);
+  assert.deepEqual(Object.keys(kv.record()), ['epic1:2026-11-26T16:00:00.000Z']);
+});
+
+test('skips Epic add-ons and entries without an id', async () => {
+  stores.epic.push(epicGame('dlc1', 'EpicFreeAddOn', { offerType: 'ADD_ON' }), epicGame(undefined, 'EpicNoId'));
+  await checkForFreeGames(env());
+  assert.deepEqual(postedTitles(), ['EpicFree', 'SteamFree', 'GogFree']);
+});
+
+test('posts at most 10 games per run and the rest on the next', async () => {
+  for (let i = 100; i < 112; i++) stores.gog.push(gogProduct(String(i), `Gog${i}`, '0.00', '4.99'));
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.length, 10);
+  discord.posted = [];
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.length, 5);
+  discord.posted = [];
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.length, 0);
+});
+
+test('a network error reaching Discord keeps the token out of the error', async () => {
+  discord.replies = [{ throws: new TypeError(`Fetch API cannot load: ${WEBHOOK_URL}?wait=true`) }];
+  await assert.rejects(checkForFreeGames(env()), err => {
+    assert.match(err.message, /^Couldn't reach Discord: TypeError: Fetch API cannot load: https:\/\/discord\.com\/api\/webhooks\/123456789012345678\/\[hidden\]/);
+    assert.equal(String(err.stack).includes(TOKEN), false);
+    return true;
+  });
+});
+
+test("follows the Retry-After header on a rate limit that isn't JSON", async () => {
+  discord.replies = [{ status: 429, raw: '<html>slow down</html>', headers: { 'Retry-After': '0.05' } }];
+  const started = Date.now();
+  await checkForFreeGames(env());
+  assert.ok(Date.now() - started >= 45);
+  assert.deepEqual(postedTitles(), ['EpicFree', 'SteamFree', 'GogFree']);
+});
+
+test('waits before the next post when a post used up the rate limit', async () => {
+  discord.okHeaders = { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset-After': '0.05' };
+  const started = Date.now();
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.length, 3);
+  assert.ok(Date.now() - started >= 140);
+});
+
+test('prices that are blank, whitespace or not numbers never count as free', async () => {
+  stores.gog.push(gogProduct('4', 'GogSpacePrice', ' ', '9.99'), gogProduct('5', 'GogFalsePrice', false, '9.99'));
+  stores.steamItems.push(steamItem(60, 'SteamSpacePrice', { ...steamOption(0, 999), final_price_in_cents: ' ' }));
+  stores.steamSearch += '<a data-ds-itemkey="App_60">';
+  await checkForFreeGames(env());
+  assert.deepEqual(postedTitles(), ['EpicFree', 'SteamFree', 'GogFree']);
+});
+
+test('links to the store when a game has no page of its own', async () => {
+  stores.epic = [epicGame('epic1', 'EpicNoSlug', { productSlug: undefined })];
+  stores.gog = [{ ...gogProduct('1', 'GogNoLink', '0.00', '9.99'), storeLink: undefined, slug: undefined }];
+  await checkForFreeGames(env());
+  assert.equal(discord.posted.find(e => e.title === 'EpicNoSlug').url, 'https://store.epicgames.com/en-US/free-games');
+  assert.equal(discord.posted.find(e => e.title === 'GogNoLink').url, 'https://www.gog.com/en/');
 });

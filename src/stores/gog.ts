@@ -27,7 +27,7 @@ export async function getGogFreeGames(): Promise<FreeGame[]> {
             store: 'GOG',
             promotionKey: `gog:${product.id}`,
             title: `${product.title || 'Free game'}`,
-            url: product.storeLink || `https://www.gog.com/en/game/${product.slug}`,
+            url: product.storeLink || (product.slug ? `https://www.gog.com/en/game/${product.slug}` : 'https://www.gog.com/en/'),
             imageUrl: product.coverHorizontal,
         });
     }

@@ -6,7 +6,7 @@ It runs as a [Cloudflare Worker](https://developers.cloudflare.com/workers/) on 
 
 ## Setup
 
-You need a free Cloudflare account and Node.js.
+You need a free Cloudflare account and Node.js 22.18 or newer.
 
 1. **Create the webhook.** In Discord, open the channel's settings → Integrations → Webhooks → New Webhook. Set the name and avatar the posts should appear under, then copy its URL. Keep the URL private: anyone who has it can post to the channel.
 2. **Install and sign in:**

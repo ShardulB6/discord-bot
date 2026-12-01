@@ -15,6 +15,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // (or that ends during a check) isn't posted again.
 const ENDED_GIVEAWAY_GRACE_MS = DAY_MS;
 
+// At most this many games are posted per run, and the rest on the next one. Each post is a request, and the
+// free plan allows 50 per run, with room left for rate-limit retries.
+const MAX_POSTS_PER_RUN = 10;
+
 // Used when a store doesn't say when a giveaway ends. Refreshed every check while the game is still free.
 const FALLBACK_RECORD_MS = 30 * DAY_MS;
 
@@ -51,17 +55,14 @@ export async function checkForFreeGames(env: Env) {
     const until = recordUntil(game, now);
     if (!(Date.parse(posted[game.promotionKey]) >= Date.parse(until))) posted[game.promotionKey] = until;
   }
-  // Only write when something changed; the free plan allows 1,000 KV writes a day.
-  if (JSON.stringify(posted) !== JSON.stringify(loaded)) await savePostedGames(env.POSTED_GAMES, posted);
-
-  if (newGames.length === 0) {
-    console.log('No new free games');
-    return;
+  if (newGames.length === 0) console.log('No new free games');
+  if (newGames.length > MAX_POSTS_PER_RUN) {
+    console.log(`${newGames.length} new free games; posting ${MAX_POSTS_PER_RUN} now and the rest next run`);
   }
 
   let postedCount = 0;
   let failure: unknown;
-  for (const game of newGames) {
+  for (const game of newGames.slice(0, MAX_POSTS_PER_RUN)) {
     try {
       await postEmbed(webhook, buildEmbed(game));
     } catch (err) {
@@ -69,7 +70,6 @@ export async function checkForFreeGames(env: Env) {
         // Discord rejected this game's data, which would fail the same way next time, so record it as handled.
         console.error(`Skipping "${game.title}" from ${game.store}, Discord rejected it:`, err.message);
         posted[game.promotionKey] = recordUntil(game, now);
-        await savePostedGames(env.POSTED_GAMES, posted);
         continue;
       }
       // Anything else (a deleted webhook, Discord being down) would fail for the rest too, so stop.
@@ -78,9 +78,19 @@ export async function checkForFreeGames(env: Env) {
       break;
     }
     posted[game.promotionKey] = recordUntil(game, now);
-    await savePostedGames(env.POSTED_GAMES, posted);
     postedCount++;
   }
-  console.log(`Posted ${postedCount} of ${newGames.length} new free game(s)`);
+  if (newGames.length > 0) console.log(`Posted ${postedCount} of ${newGames.length} new free game(s)`);
+
+  // Saved once per run, and only if something changed: KV allows one write a second to a key, which a run
+  // posting several games would exceed, and 1,000 writes a day on the free plan.
+  if (JSON.stringify(posted) !== JSON.stringify(loaded)) {
+    try {
+      await savePostedGames(env.POSTED_GAMES, posted);
+    } catch (err) {
+      console.error(`Couldn't save the record; the ${postedCount} game(s) just posted may be posted again next run`);
+      throw err;
+    }
+  }
   if (failure) throw failure;
 }

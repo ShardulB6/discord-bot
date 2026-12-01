@@ -1,13 +1,16 @@
 import { fetchJson, toPrice, type FreeGame } from './types.ts';
 
-const PROMOTIONS_URL = 'https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions';
+// The region is fixed so results don't depend on which Cloudflare location runs the check.
+const PROMOTIONS_URL = 'https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US';
+// Shown when a game's own page can't be worked out.
+const FREE_GAMES_PAGE_URL = 'https://store.epicgames.com/en-US/free-games';
 
 function storeUrl(game: any) {
     const slug = game.catalogNs?.mappings?.[0]?.pageSlug
               ?? game.offerMappings?.[0]?.pageSlug
               ?? game.productSlug
               ?? game.urlSlug;
-    return `https://www.epicgames.com/store/en-US/p/${slug}`;
+    return slug ? `https://www.epicgames.com/store/en-US/p/${slug}` : FREE_GAMES_PAGE_URL;
 }
 
 export async function getEpicFreeGames(): Promise<FreeGame[]> {
@@ -17,7 +20,9 @@ export async function getEpicFreeGames(): Promise<FreeGame[]> {
     const now = Date.now();
     const freeGames: FreeGame[] = [];
     for (const game of games) {
-        const price = game?.price?.totalPrice;
+        // Add-ons and DLC are skipped, as they are for Steam and GOG.
+        if (!game?.id || game.offerType === 'ADD_ON') continue;
+        const price = game.price?.totalPrice;
         if (!(toPrice(price?.discountPrice) === 0 && toPrice(price?.originalPrice) > 0)) continue;
         const offer = game.promotions?.promotionalOffers?.[0]?.promotionalOffers
             ?.find((offer: any) => offer.discountSetting?.discountPercentage === 0);

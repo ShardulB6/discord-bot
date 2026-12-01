@@ -7,6 +7,7 @@ const MAX_DESCRIPTION_LENGTH = 500;
 // Retries when Discord says to slow down, waiting at most this long each time.
 const MAX_RATE_LIMIT_RETRIES = 3;
 const MAX_RATE_LIMIT_WAIT_MS = 30 * 1000;
+const DEFAULT_RATE_LIMIT_WAIT_MS = 1000;
 
 const STORE_COLORS: Record<Store, number> = {
   'Epic Games Store': 0x0099ff,
@@ -33,7 +34,8 @@ export function parseWebhookUrl(value: string | undefined): URL | null {
   }
   const isDiscordHost = /^(?:(?:ptb|canary)\.)?discord(?:app)?\.com$/.test(url.hostname);
   const isWebhookPath = /^\/api(?:\/v\d+)?\/webhooks\/\d+\/[\w-]+\/?$/.test(url.pathname);
-  return url.protocol === 'https:' && isDiscordHost && isWebhookPath ? url : null;
+  const isPlain = !url.port && !url.username && !url.password;
+  return url.protocol === 'https:' && isDiscordHost && isWebhookPath && isPlain ? url : null;
 }
 
 function truncate(text: string, max: number) {
@@ -68,25 +70,50 @@ export function buildEmbed(game: FreeGame) {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// A wait Discord asked for, in seconds, as milliseconds within our limits.
+function waitMs(seconds: unknown) {
+  const ms = toSeconds(seconds) * 1000;
+  return Math.min(isFinite(ms) && ms > 0 ? ms : DEFAULT_RATE_LIMIT_WAIT_MS, MAX_RATE_LIMIT_WAIT_MS);
+}
+
+function toSeconds(value: unknown) {
+  return typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+}
+
+// Error text with any webhook token taken out.
+function redact(text: string) {
+  return text.replace(/webhooks\/(\d+)\/[\w-]+/g, 'webhooks/$1/[hidden]');
+}
+
 // Posts one embed to the webhook as its own message.
 export async function postEmbed(webhook: URL, embed: object) {
   const url = new URL(webhook);
   url.searchParams.set('wait', 'true'); // report errors instead of accepting the message blindly
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      // No mentions, in case store text contains something like @everyone.
-      body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (res.ok) return;
-    const body: any = await res.json().catch(() => null);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // No mentions, in case store text contains something like @everyone.
+        body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err: any) {
+      // Network errors can quote the URL, token included, so only a cleaned-up description is kept.
+      throw new Error(`Couldn't reach Discord: ${redact(`${err?.name ?? 'Error'}: ${err?.message ?? err}`)}`);
+    }
+    const body: any = await res.json().catch(() => null); // also frees the connection
+    if (res.ok) {
+      // Wait out the rate limit now if this message used it up, rather than be refused on the next one.
+      if (res.headers.get('X-RateLimit-Remaining') === '0') await sleep(waitMs(res.headers.get('X-RateLimit-Reset-After')));
+      return;
+    }
     if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-      const waitSeconds = Number(body?.retry_after);
-      await sleep(Math.min(isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds * 1000 : 1000, MAX_RATE_LIMIT_WAIT_MS));
+      // Discord's own 429s say how long to wait in the body; ones from in front of Discord use the header.
+      await sleep(waitMs(body?.retry_after ?? res.headers.get('Retry-After')));
       continue;
     }
-    throw new DiscordError(res.status, typeof body?.message === 'string' ? body.message : '');
+    throw new DiscordError(res.status, typeof body?.message === 'string' ? redact(body.message) : '');
   }
 }
